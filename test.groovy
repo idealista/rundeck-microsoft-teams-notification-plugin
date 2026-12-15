@@ -1,86 +1,82 @@
-//import com.dtolabs.rundeck.plugins.notification.NotificationPlugin
+// Offline test: runs the plugin with a stub of the Rundeck DSL and posts to a local
+// HTTP server instead of Teams, then prints each card.
+//   groovy test.groovy                 -> prints the cards
+//   groovy test.groovy <webhook-url>   -> also sends the FAILURE card to that webhook
+import com.sun.net.httpserver.HttpServer
 import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
 
-def sendMessage(type, color, configuration, execution) {
-  //with no args, there is a "configuration" and an "execution" variable in the context
-  //sendMessage(type, color, configuration, execution)
-  adaptive_card_payload = JsonOutput.toJson([
-    type: "message",
-    attachments: [
-      [
-        contentType: "application/vnd.microsoft.card.adaptive",
-        contentUrl: null,
-        content: [
-          type: "AdaptiveCard",
-          version: "1.4",
-          body: [
-            [
-              type: "RichTextBlock",
-              inlines: [
-                [
-                  type: "TextRun",
-                  text: "[${type}] Rundeck Job Notification",
-                  weight: "Bolder",
-                  size: "Medium",
-                  color: "${color}"
-                ]
-              ]
-            ],
-            [
-              type: "TextBlock",
-              text: "Job project: ${execution.project}",
-              wrap: true
-            ],
-            [
-              type: "TextBlock",
-              text: "Job name: ${execution.job.name}",
-              wrap: true
-            ],
-            [
-              type: "TextBlock",
-              text: "Job id: ${execution.id}",
-              wrap: true
-            ],
-            [
-              type: "TextBlock",
-              text: "Job status: ${execution.status}",
-              wrap: true
-            ],
-            [
-              type: "TextBlock",
-              text: "Started at: ${execution.dateStarted}",
-              wrap: true
-            ]
-          ],
-          actions: [
-            [
-              type: "Action.OpenUrl",
-              title: "Seed job execution",
-              url: "${execution.href}"
-            ]
-          ]
-        ]
-      ]
-    ]
-  ])
+def loader = new GroovyClassLoader(this.class.classLoader)
+loader.parseClass('package com.dtolabs.rundeck.plugins.notification; interface NotificationPlugin {}')
 
-  return adaptive_card_payload
+class PluginStub {
+    Map handlers = [:]
+    Map props = [:]
+    def configuration(Closure c) {}
+    def propertyMissing(String name, value) { props[name] = value }
+    def methodMissing(String name, args) {
+        if (name.startsWith('on')) { handlers[name] = args[0] }
+    }
 }
 
-configuration = [
-  'webhook_url': '<URL HERE>'
+def stub = new PluginStub()
+def binding = new Binding(rundeckPlugin: { Class type, Closure body ->
+    body.delegate = stub
+    body.resolveStrategy = Closure.DELEGATE_FIRST
+    body()
+})
+new GroovyShell(loader, binding).evaluate(new File('src/MicrosoftTeamsNotification.groovy'))
+
+def received = []
+def server = HttpServer.create(new InetSocketAddress('127.0.0.1', 0), 0)
+server.createContext('/') { exchange ->
+    received << new JsonSlurper().parse(exchange.requestBody, 'UTF-8')
+    exchange.sendResponseHeaders(202, -1)
+    exchange.close()
+}
+server.start()
+def localUrl = "http://127.0.0.1:${server.address.port}/hook"
+
+def started = Date.parse('yyyy-MM-dd HH:mm:ss', '2026-12-14 14:30:00')
+def ended = Date.parse('yyyy-MM-dd HH:mm:ss', '2026-12-14 14:40:01')
+def execution = [
+    id                  : 5082620,
+    href                : 'http://rundeck.example/project/avaibook-legacy/execution/follow/5082620',
+    status              : 'failed',
+    user                : 'deployer',
+    dateStarted         : started,
+    dateStartedUnixtime : started.time,
+    dateEnded           : ended,
+    dateEndedUnixtime   : ended.time + 32,
+    project             : 'avaibook-legacy',
+    failedNodeListString: 'node-1',
+    abortedby           : null,
+    job                 : [
+        id             : 'uuid',
+        href           : 'http://rundeck.example/project/avaibook-legacy/job/show/uuid',
+        name           : "PRO BACK Control abuso planes (it's \"quoted\")",
+        group          : 'PRO',
+        description    : 'Daily check',
+        averageDuration: 125000
+    ],
+    context             : [job: [executionType: 'scheduled', retryAttempt: '0']]
 ]
 
-execution = [
-  'id': 'xyz',
-  'project': 'projectx',
-  'status': 'succes',
-  'dateEnded': '2017-05-05'
-]
+assert stub.handlers.keySet() == ['onstart', 'onsuccess', 'onfailure'] as Set
+assert stub.handlers.onfailure.call(execution, [workflow_url: localUrl])      // legacy key
+assert stub.handlers.onsuccess.call(execution + [status: 'succeeded'], [webhook_url: localUrl])
+assert stub.handlers.onstart.call(execution + [status: 'running', dateEnded: null, dateEndedUnixtime: null], [webhook_url: localUrl])
+assert stub.handlers.onfailure.call(execution + [status: 'timedout'], [webhook_url: localUrl])
+assert !stub.handlers.onfailure.call(execution, [:])                         // no URL: reported, not thrown
+server.stop(0)
 
-type = "START"
-color = "Accent" // "Accent" or "Good" or "Warning" or "Attention"
+assert received.size() == 4
+received.each { println JsonOutput.prettyPrint(JsonOutput.toJson(it)); println '-' * 60 }
+assert received[0].attachments[0].content.body[0].text.endsWith('failed')
+assert received[3].attachments[0].content.body[0].text.endsWith('timed out')
 
-adaptive_card_payload = sendMessage(type, color, configuration, execution)
-process = [ 'bash', '-c', "curl -v -k -X POST -H \"Content-Type: application/json\" -d '${adaptive_card_payload}' '${configuration.webhook_url}'" ].execute().text
-print process
+if (args) {
+    assert stub.handlers.onfailure.call(execution, [webhook_url: args[0]])
+    println 'FAILURE card sent to the given webhook'
+}
+println 'OK'

@@ -6,10 +6,27 @@ To use it you will have to obtain *workflow* for your Microsoft Teams channel fi
 You may find it in Microsoft Teams Channel user interfaces by using
 Flows via: **Workflows -> Create flow from templates -> Post a workflow when a webhook request is received**
 
-## Testing simple notification message
-Sending of simple notification message can be tested manualy with terminal curl program:   
+## Configuration
+| Key | Description |
+|---|---|
+| `webhook_url` | URL of the Teams Workflows webhook. |
+| `workflow_url` | Deprecated alias kept for jobs configured with 1.x (used only when `webhook_url` is empty). |
+
+## What the card shows (4.0.0)
+Title with project, group, job and execution, coloured status (failed, timed out and aborted are told apart),
+duration against the job's average duration, start and end dates, who or what started it (user or schedule),
+failed nodes, who aborted it, retry attempt and the job description, plus buttons to open the execution and the job.
+Job options are never shown: secure options such as vault passwords may be exposed in them.
+
+The card is posted from the JVM (no `curl`), with TLS verification, so quotes in job names cannot break the request
+and the webhook URL does not appear in the process list. A failed post is written to Rundeck's `service.log`
+and never fails the job.
+
+## Testing
+`test.groovy` runs the plugin with a stub of the Rundeck DSL against a local HTTP server and prints the cards:
 ```
-curl -v -k -X POST -H "Content-Type: application/json" -d "{\"type\": \"message\",\"attachments\": [{\"contentType\": \"application/vnd.microsoft.card.adaptive\",\"contentUrl\": null,\"content\": {\"type\": \"AdaptiveCard\",\"version\": \"1.4\",\"body\": [{\"type\": \"TextBlock\",\"text\": \"Notification from Rundeck\"}]}}]}" WEBHOOK_URL
+groovy test.groovy                 # offline, prints the cards
+groovy test.groovy WEBHOOK_URL     # also sends the FAILURE card to that webhook
 ```
 
 ## Manual Instalation from terminal
